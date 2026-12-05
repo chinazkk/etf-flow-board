@@ -98,7 +98,7 @@ def sym_of(secid: str) -> str:
 
 
 def fetch_board_islands(timeout: float = 8.0) -> Optional[Dict[str, Any]]:
-    """抓原版 data.js 并拆成 island 字典；不可达或结构变化时返回 None。"""
+    """拉取看板数据并拆成 island 字典；不可达或结构变化时返回 None。"""
     if not BOARD_URL:
         return None
     try:
@@ -154,7 +154,7 @@ def _broad_from_seed(broad: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def islands_from_seed(seed: Dict[str, Any]) -> Dict[str, Any]:
-    """原版不可达时，用静态种子拼出同构 island —— 页面照常出图，只是少分钟底稿。"""
+    """上游不可达时，用静态种子拼出同构 island —— 页面照常出图，只是少分钟底稿。"""
     seed = seed or {}
     daily = seed.get("daily") or {}
     dates: List[str] = list(daily.get("dates") or [])

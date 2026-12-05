@@ -4,7 +4,7 @@
 页面 /etf_flow 需要两类数据：
 
 ``board``
-    原版看板 data.js 里的 9 个 island（initData / cmpData / dailyData / typData /
+    看板 9 个 island（initData / cmpData / dailyData / typData /
     histData / postHol / broadData / fflowData / cumData），由东财策略看板定期重建。
     这里原样透传，保证前端渲染脚本与数据源解耦，更换数据源时无需改前端。
 

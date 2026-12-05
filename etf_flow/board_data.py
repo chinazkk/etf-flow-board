@@ -6,7 +6,7 @@
 ``board``
     原版看板 data.js 里的 9 个 island（initData / cmpData / dailyData / typData /
     histData / postHol / broadData / fflowData / cumData），由东财策略看板定期重建。
-    这里原样透传，前端渲染脚本取数与独立版完全一致，换版时无需改前端。
+    这里原样透传，保证前端渲染脚本与数据源解耦，更换数据源时无需改前端。
 
 ``bundle``
     盘中行情：20 只 ETF + 上证综指的当日分钟序列与实时快照。打包成一次请求，

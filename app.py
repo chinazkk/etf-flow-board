@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""ETF 宽基资金观测看板 · 独立版服务端。
+"""盘中跟踪国家队资金动向的 ETF 资金观测看板 · 服务端。
 
-只依赖 Flask + requests，无数据库、无 Redis、无站内模块：
+只依赖 Flask + requests，无数据库、无 Redis、无账号体系：
 
     /                        看板页面（静态 HTML + 本地 ECharts）
     /v1/etf_flow/board       历史 island（静态种子 / 可选外部看板）
@@ -12,7 +12,7 @@
     /healthz                 探活
 
 设计要点：浏览器每轮刷新原本要发 22 个 /api/kline|/api/hq 请求，前端装载器
-（static/js/etf_flow_board_boot.js）把它们收口到单个 /bundle，服务端按
+（static/js/etf_flow_board_boot.js）把它们合并为单个 /bundle，服务端按
 盘中 60s / 盘外 300s 缓存，无论多少访客，上游每分钟最多被打一轮。
 """
 from __future__ import annotations

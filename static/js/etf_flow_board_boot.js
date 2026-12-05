@@ -1,13 +1,12 @@
-/* /etf_flow 装载器：把站点接口变成原版看板认得的 window.__ISLANDS，再依次拉起渲染脚本。
+/* /etf_flow 装载器：把服务端接口转成渲染脚本认得的 window.__ISLANDS，再依次拉起渲染脚本。
 
    两条接口：
-     /v1/etf_flow/board   原版 data.js 的 island 全量（结构 1:1）
+     /v1/etf_flow/board   历史 island 全量（initData / cmpData / dailyData 等）
      /v1/etf_flow/bundle  21 个标的分钟线 + 实时快照，一次打包
 
    渲染脚本每轮会发 22 个 /api/kline、/api/hq 请求（21 个标的 + 1 个快照）。
-   这里把这两条路径全部收口到同一个 bundle：客户端只看到 1 个请求，
-   既不会撞站点 25/min 的爬虫限流，也省掉浏览器的连接排队。
-   渲染脚本本身一字未改。 */
+   这里把这两条路径全部合并到同一个 bundle：客户端只看到 1 个请求，
+   既不会触发上游限流，也省掉浏览器的连接排队。 */
 (function () {
   "use strict";
 

@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#f6f7fb">
-    <meta name="description" content="20只重点宽基ETF资金观测：盘中分钟量能、托底信号、日度资金全景，红涨绿跌。">
-    <title>ETF资金观测 · 20只宽基ETF看板</title>
+    <meta name="description" content="盘中跟踪国家队资金动向：20只重点宽基ETF二级市场成交额与申赎净流入，观察大额申购与托底信号，红涨绿跌。仅供研究参考，不构成投资建议。">
+    <title>国家队资金动向观测 · 20只宽基ETF资金看板</title>
     <link rel="stylesheet" href="/static/css/etf_momentum.css">
     <link rel="stylesheet" href="/static/css/etf_flow_board.css">
     <script src="/static/libs/echarts.min.js"></script>
@@ -24,7 +24,7 @@
 </head>
 <body class="etf-momentum-page">
 <header class="site-head">
-    <h1>ETF资金观测 · 20只宽基ETF看板</h1>
+    <h1>国家队资金动向观测 · 20只宽基ETF资金看板</h1>
     <p>数据源：东方财富 / 腾讯 / 新浪公开行情接口 · 历史净流入为仓库内静态快照 ·
        服务端缓存盘中 60 秒 / 盘外 5 分钟 · 仅供研究参考，不构成投资建议</p>
 </header>
@@ -42,7 +42,7 @@
 
     <section class="part" id="part1">
         <h2 class="pt">一 · 盘中分钟观测</h2>
-        <div class="sub">20只宽基ETF每分钟二级市场成交额加总（柱）与上证综指分钟收盘（线，右轴），虚线为上一交易日收盘；交易时段约 60 秒自动刷新。</div>
+        <div class="sub">20只宽基ETF每分钟二级市场成交额加总（柱）与上证综指分钟收盘（线，右轴），虚线为上一交易日收盘；盘中放量往往是大资金进场的第一信号，交易时段约 60 秒自动刷新。</div>
         <div class="status" role="status" aria-live="polite">
             <span class="tag" id="tagDate">--</span>
             <span class="tag" id="tagUpdate">未加载</span>
@@ -76,7 +76,7 @@
             </div>
         </section>
         <footer>
-            口径说明：柱状图为 20 只 ETF 每分钟二级市场成交金额加总；折线为上证综指分钟收盘点位。横轴固定为 09:30~15:00 全时段，非交易时段只展示已收盘数据、不再刷新，盘中数据约有分钟级延迟。
+            口径说明：柱状图为 20 只 ETF 每分钟二级市场成交金额加总；折线为上证综指分钟收盘点位。横轴固定为 09:30~15:00 全时段，非交易时段只展示已收盘数据、不再刷新，盘中数据约有分钟级延迟；方向性的申赎净流入需次一交易日披露后才齐备。
         </footer>
     </section>
 
@@ -106,8 +106,8 @@
             <div class="tscroll" tabindex="0"><table id="broadTable"></table></div>
         </section>
         <footer>
-            口径说明：20只ETF日度成交额与净流入（申赎口径 = 当日份额变动 × 单位净值）历史序列；全市场宽基ETF（395只）日度净流入按跟踪指数堆积为 12 类，右轴黑线为 2026 年以来累计净流入。
-            数据来源：东方财富行情接口（分时与实时快照）及其策略观测看板的历史净流入序列。仅供研究参考，不构成投资建议。
+            口径说明：20只ETF日度成交额与净流入（申赎口径 = 当日份额变动 × 单位净值）历史序列；全市场宽基ETF（395只）日度净流入按跟踪指数堆积为 12 类，右轴黑线为 2026 年以来累计净流入。可与融资净买入（杠杆资金视角，同样 T+1 披露）对照：ETF 申赎反映机构 / 国家队配置，融资反映杠杆资金，两者互补；本页暂未提供融资图表。
+            数据来源：东方财富行情接口（分时与实时快照）及历史净流入序列，均来自第三方公开接口，可能存在延迟或缺失。仅供研究参考，不构成投资建议。
         </footer>
     </section>
 

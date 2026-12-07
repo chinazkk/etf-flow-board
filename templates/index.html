@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#f6f7fb">
+    <meta name="theme-color" content="#f5f7fa">
     <meta name="description" content="盘中跟踪国家队资金动向：20只重点宽基ETF二级市场成交额与申赎净流入，观察大额申购与托底信号，红涨绿跌。仅供研究参考，不构成投资建议。">
     <title>国家队资金动向观测 · 20只宽基ETF资金看板</title>
     <link rel="stylesheet" href="/static/css/etf_momentum.css">
@@ -14,19 +14,79 @@
                 overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
         .skip:focus { position: static; width: auto; height: auto; margin: 0; clip: auto;
                       overflow: visible; padding: 8px 12px; background: #1a56a7; color: #fff; z-index: 99; }
-        .site-head { max-width: 1600px; margin: 0 auto; padding: 18px 20px 6px; }
-        .site-head h1 { margin: 0; font-size: 20px; font-weight: 700; color: #262626; }
-        .site-head p { margin: 6px 0 0; font-size: 12px; color: #8c8c8c; line-height: 1.6; }
+        .site-head {
+            max-width: var(--sa-topbar-max-width, 1600px);
+            margin: 0 auto;
+            padding: 14px 20px 0;
+            box-sizing: border-box;
+        }
+        .site-head-card {
+            position: relative;
+            background: #fff;
+            border: 1px solid #e2e8f0;
+            border-left: 4px solid #1a56a7;
+            border-radius: 10px;
+            padding: 14px 18px 13px;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        }
+        .site-head-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px 16px;
+            flex-wrap: wrap;
+        }
+        .site-head h1 {
+            margin: 0;
+            font-size: 21px;
+            font-weight: 700;
+            color: #141c2b;
+            letter-spacing: -0.015em;
+            line-height: 1.3;
+        }
+        .site-head-badge {
+            display: inline-flex;
+            align-items: center;
+            flex-shrink: 0;
+            padding: 3px 10px;
+            border-radius: 999px;
+            background: #edf3fb;
+            border: 1px solid #d4e3f7;
+            color: #1a56a7;
+            font-size: 12px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.4;
+            white-space: nowrap;
+        }
+        .site-head-badge:empty { display: none; }
+        .site-head p {
+            margin: 6px 0 0;
+            font-size: 12px;
+            color: #7c8798;
+            line-height: 1.6;
+        }
         .site-head a { color: #1a56a7; text-decoration: none; }
         .site-head a:hover { text-decoration: underline; }
-        @media (max-width: 600px) { .site-head { padding: 14px 12px 4px; } .site-head h1 { font-size: 17px; } }
+        @media (max-width: 640px) {
+            .site-head { padding: 10px 12px 0; }
+            .site-head-card { padding: 12px 14px 11px; border-radius: 8px; }
+            .site-head h1 { font-size: 16.5px; }
+            .site-head-badge { font-size: 11px; padding: 2px 8px; }
+            .site-head p { font-size: 11.5px; line-height: 1.55; }
+        }
     </style>
 </head>
 <body class="etf-momentum-page">
 <header class="site-head">
-    <h1>国家队资金动向观测 · 20只宽基ETF资金看板</h1>
-    <p>数据源：东方财富 / 腾讯 / 新浪公开行情接口 · 历史净流入为仓库内静态快照 ·
-       服务端缓存盘中 60 秒 / 盘外 5 分钟 · 仅供研究参考，不构成投资建议</p>
+    <div class="site-head-card">
+        <div class="site-head-top">
+            <h1>国家队资金动向观测 · 20只宽基ETF资金看板</h1>
+            <span class="site-head-badge" id="tagDate" aria-live="polite"></span>
+        </div>
+        <p>数据源：东方财富 / 腾讯 / 新浪公开行情接口 · 历史净流入为仓库内静态快照 ·
+           服务端缓存盘中 60 秒 / 盘外 5 分钟 · 仅供研究参考，不构成投资建议</p>
+    </div>
 </header>
 
 <main class="sa-page-shell ef-board">
@@ -44,7 +104,6 @@
         <h2 class="pt">一 · 盘中分钟观测</h2>
         <div class="sub">20只宽基ETF每分钟二级市场成交额加总（柱）与上证综指分钟收盘（线，右轴），虚线为上一交易日收盘；盘中放量往往是大资金进场的第一信号，交易时段约 60 秒自动刷新。</div>
         <div class="status" role="status" aria-live="polite">
-            <span class="tag" id="tagDate">--</span>
             <span class="tag" id="tagUpdate">未加载</span>
             <span class="tag" id="tagCountdown" style="display:none"></span>
             <button id="btnRefresh" type="button">立即刷新</button>

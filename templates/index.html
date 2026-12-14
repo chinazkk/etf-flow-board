@@ -110,6 +110,12 @@
             <button id="btnPause" type="button" aria-pressed="false">暂停自动刷新</button>
         </div>
 
+        <!-- 分宽基盘中观测与异动雷达：点选任一宽基同步切换分钟图、累计图与成分表 -->
+        <div class="ef-theme-watch" id="efThemeWatch" hidden>
+            <div class="ef-theme-grid" id="efThemeGrid" role="tablist" aria-label="宽基主题盘中观测切换"></div>
+            <div class="ef-theme-summary" id="efThemeSummary" hidden></div>
+        </div>
+
         <section class="chart-wrap"><div id="chart" class="chart" role="img" aria-label="20只ETF分钟成交额与上证综指分时图"></div></section>
         <section class="chart-wrap"><div id="chartCum" class="chart" role="img" aria-label="20只ETF当日分钟累计成交额"></div></section>
 
@@ -119,7 +125,10 @@
         <section class="chart-wrap"><div id="chartTypNorm" class="chart" role="img" aria-label="常态交易日 20大ETF量能与上证综指"></div></section>
 
         <section class="table-wrap">
-            <h2>单只ETF当日表现（按成交额降序，条形背景按成交额相对最大值比例）</h2>
+            <div class="ef-table-head">
+                <h2 id="etfTableTitle">单只ETF当日表现（按成交额降序，条形背景按成交额相对最大值比例）</h2>
+                <button type="button" id="etfTableResetTheme" class="ef-inline-link" hidden>查看全部 20 只</button>
+            </div>
             <div class="tscroll" tabindex="0">
                 <table>
                     <caption class="sr-only">单只ETF当日成交额与涨跌幅</caption>
@@ -135,7 +144,7 @@
             </div>
         </section>
         <footer>
-            口径说明：柱状图为 20 只 ETF 每分钟二级市场成交金额加总；折线为上证综指分钟收盘点位。横轴固定为 09:30~15:00 全时段，非交易时段只展示已收盘数据、不再刷新，盘中数据约有分钟级延迟；方向性的申赎净流入需次一交易日披露后才齐备。
+            口径说明：柱状图为 20 只 ETF（或所选宽基主题）每分钟二级市场成交金额加总；折线为上证综指分钟收盘点位（切换单宽基时为该主题成交额加权涨跌幅）。横轴固定为 09:30~15:00 全时段，非交易时段只展示已收盘数据、不再刷新，盘中数据约有分钟级延迟。分宽基异动雷达以近 20 日同一 5 分钟时点（前后各扩 1 窗、不跨午休）对数正态分布为基线（z≥2.8、倍数≥3.0× 且满足绝对成交额门槛），屏蔽早盘 09:30–09:34 与尾盘 14:56–15:00 报警，卡片红灯保持 5 个交易分钟防闪灭、分钟图红标留存全天复盘；二级成交额放量不等同于申赎净流入，方向需结合价量表现与次日 T+1 份额净申赎交叉印证。
         </footer>
     </section>
 

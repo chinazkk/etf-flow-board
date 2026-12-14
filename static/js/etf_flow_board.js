@@ -34,28 +34,33 @@
   var OPEN_IGNORE = 10;                       // 忽略开盘前 10 根（09:30–09:39）的竞价脉冲
   var AXIS_CAP_X = 2.5;                       // 轴最多抬到「盘中常态档位」的 2.5 倍
   var AXIS_STEPS = [10, 15, 20, 25, 30, 40, 50, 60, 80];
-  function axisStep(p) {
-    for (var s = 0; s < AXIS_STEPS.length; s++) {
-      if (AXIS_STEPS[s] >= p) return AXIS_STEPS[s];
+  var SUB_AXIS_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50];
+  function axisStep(p, isSub) {
+    var steps = isSub ? SUB_AXIS_STEPS : AXIS_STEPS;
+    for (var s = 0; s < steps.length; s++) {
+      if (steps[s] >= p) return steps[s];
     }
-    return Math.ceil(p / 20) * 20;
+    return isSub ? Math.ceil(p / 10) * 10 : Math.ceil(p / 20) * 20;
   }
-  function barAxisMax(bars) {
+  function barAxisMax(bars, isSub) {
     var core = 0, peak = 0;
     for (var i = 0; i < bars.length; i++) {
-      var v = Number(bars[i]);
+      var raw = bars[i];
+      var v = Number(raw && typeof raw === "object" ? raw.value : raw);
       if (isNaN(v) || v <= 0) continue;
       if (v > peak) peak = v;
       if (i >= OPEN_IGNORE && v > core) core = v;
     }
-    var base = Math.max(axisStep(core), BAR_AXIS_MIN);
+    var minFloor = isSub ? 0.5 : BAR_AXIS_MIN;
+    var base = Math.max(axisStep(core, isSub), minFloor);
     if (peak > base) {
-      /* 封顶也走档位，保证刻度仍是 5 的整数倍（否则 splitNumber:5 会切出 7.6 这种刻度） */
-      var cap = axisStep(base * AXIS_CAP_X);
-      return Math.max(base, Math.min(axisStep(peak), cap));
+      /* 封顶也走档位，保证刻度仍是规整档位 */
+      var cap = axisStep(base * AXIS_CAP_X, isSub);
+      return Math.max(base, Math.min(axisStep(peak, isSub), cap));
     }
     return base;
   }
+  function isMob() { return (window.innerWidth || 1280) <= 640; }
 
   var state = { paused: false, remain: 1, loading: false };
   var chart = null;
@@ -76,19 +81,215 @@
     return NAME_MAP[code] || fallback || code;
   }
 
-  var cum = [], preClose = Number(initData.preClose) || null;
+  var cum = [], cumByTime = {}, preClose = Number(initData.preClose) || null;
   var minuteTimes = [], minuteBars = [], minuteCloses = [];
+  /* 分宽基盘中观测与异动雷达状态 */
+  var activeThemeId = "all";
+  var activeThemeMeta = null;
+  var activeAnomalyMap = {};
+  var themeWatch = (window.__efLatestBundle && window.__efLatestBundle.theme_watch) || null;
+  var lastIndexTr = null, lastEtfTrs = [], lastSnap = null;
+  var etfPreCloseMap = {};
+  var etfTotalAmtMap = {};
+  var _lastEtfRows = [];
   /* 当前 minuteBars 属于哪个交易日 —— 三线图要靠它判断「今日线」是不是真的今天的。
      开盘前/周末时行情接口最新一根还是上一交易日，若不判断，今日线会画出昨天同一条曲线，
      与「昨日线」完全重合（两根线叠在一起，看着像画错了）。 */
   var minuteDate = String(initData.date || "");
 
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+
   function cls(v, base) { return (v > 0 ? "up" : v < 0 ? "down" : (base || "")); }
 
-  function buildCum(bars) {
+  function buildCum(bars, times) {
     cum = [];
+    cumByTime = {};
     var acc = 0;
-    bars.forEach(function (b) { acc += b; cum.push(+acc.toFixed(2)); });
+    bars.forEach(function (b, idx) {
+      acc += (Number(b) || 0);
+      var v = +acc.toFixed(2);
+      cum.push(v);
+      if (times && times[idx]) cumByTime[times[idx]] = v;
+    });
+  }
+
+  function getThemeT1(broadCats, isAll) {
+    var I = window.__ISLANDS || {};
+    if (isAll) {
+      var dd = I.dailyData || {};
+      var dDates = dd.dates || [], dNf = dd.netflow || [];
+      var lastI = -1;
+      for (var i = dDates.length - 1; i >= 0; i--) {
+        if (dNf[i] != null && isFinite(Number(dNf[i]))) { lastI = i; break; }
+      }
+      if (lastI < 0) return null;
+      var s5 = 0, c5 = 0;
+      for (var j = lastI; j >= 0 && c5 < 5; j--) {
+        if (dNf[j] != null && isFinite(Number(dNf[j]))) { s5 += Number(dNf[j]); c5++; }
+      }
+      var dStr = String(dDates[lastI] || "");
+      return { date: dStr, shortDate: dStr.length === 10 ? dStr.slice(5) : dStr, latest: Number(dNf[lastI]), sum5: s5 };
+    }
+    var br = I.broadData || {};
+    var bDates = br.dates || [], bSer = br.series || {};
+    if (!bDates.length || !broadCats || !broadCats.length) return null;
+    var bi = bDates.length - 1;
+    var sumAt = function (idx) {
+      var tot = 0, any = false;
+      broadCats.forEach(function (cat) {
+        var arr = bSer[cat];
+        if (arr && arr[idx] != null && isFinite(Number(arr[idx]))) {
+          tot += Number(arr[idx]);
+          any = true;
+        }
+      });
+      return any ? tot : null;
+    };
+    var latest = sumAt(bi);
+    if (latest == null) return null;
+    var s5b = 0, c5b = 0;
+    for (var k = bi; k >= 0 && c5b < 5; k--) {
+      var v5 = sumAt(k);
+      if (v5 != null) { s5b += v5; c5b++; }
+    }
+    var bd = String(bDates[bi] || "");
+    return { date: bd, shortDate: bd.length === 10 ? bd.slice(5) : bd, latest: latest, sum5: s5b };
+  }
+
+  function findThemeObj(tid) {
+    if (!themeWatch || !Array.isArray(themeWatch.themes)) return null;
+    for (var i = 0; i < themeWatch.themes.length; i++) {
+      if (themeWatch.themes[i] && themeWatch.themes[i].id === tid) return themeWatch.themes[i];
+    }
+    return null;
+  }
+
+  function renderThemeStrip() {
+    var wrap = document.getElementById("efThemeWatch");
+    var grid = document.getElementById("efThemeGrid");
+    var summary = document.getElementById("efThemeSummary");
+    if (!wrap || !grid) return;
+    var themes = (themeWatch && Array.isArray(themeWatch.themes)) ? themeWatch.themes : [];
+    if (!themes.length) {
+      wrap.hidden = true;
+      return;
+    }
+
+    var cardsHtml = themes.map(function (t) {
+      var isAll = t.id === "all";
+      var sel = t.id === activeThemeId;
+      var clsList = ["ef-tcard"];
+      if (sel) clsList.push("is-selected");
+      if (t.status === "active") clsList.push("is-alert-active");
+      else if (t.status === "triggered") clsList.push("is-alert-hit");
+
+      var badgeHtml = "";
+      if (t.status === "active") {
+        badgeHtml = '<span class="ef-tbadge is-active"><i class="ef-tdot" aria-hidden="true"></i>异动中</span>';
+      } else if (t.status === "triggered") {
+        badgeHtml = '<span class="ef-tbadge is-hit">' + t.anomaly_count + "次异动</span>";
+      } else if (t.cum_ratio != null && isFinite(Number(t.cum_ratio))) {
+        badgeHtml = '<span class="ef-tbadge is-calm">' + Number(t.cum_ratio).toFixed(2) + "×</span>";
+      } else {
+        badgeHtml = '<span class="ef-tbadge is-calm">常态</span>';
+      }
+
+      var pctNum = Number(t.pct);
+      var pctCls = !isFinite(pctNum) ? "" : (pctNum > 0 ? "up" : (pctNum < 0 ? "down" : ""));
+      var pctTxt = isFinite(pctNum) ? ((pctNum > 0 ? "+" : "") + pctNum.toFixed(2) + "%") : "--";
+      var amtTxt = isFinite(Number(t.amount_yi)) ? (Number(t.amount_yi).toFixed(1) + "亿") : "--";
+
+      var t1 = getThemeT1(t.broad_cats, isAll);
+      var footTxt = isAll ? "20只总览" : (t.count + "只ETF");
+      var footCls = "";
+      if (t1) {
+        footTxt = "T+1 " + (t1.latest > 0 ? "+" : "") + t1.latest.toFixed(1) + "亿";
+        footCls = t1.latest > 0 ? "up" : (t1.latest < 0 ? "down" : "");
+      }
+
+      return '<button type="button" class="' + clsList.join(" ") + '" role="tab"' +
+        ' aria-selected="' + (sel ? "true" : "false") + '" data-theme-id="' + escHtml(t.id) + '">' +
+        '<div class="ef-tcard__top">' +
+          '<span class="ef-tcard__name">' + escHtml(t.name) + "</span>" +
+          badgeHtml +
+        "</div>" +
+        '<div class="ef-tcard__mid">' +
+          '<span class="ef-tcard__amt">' + escHtml(amtTxt) + "</span>" +
+          '<span class="ef-tcard__pct ' + pctCls + '">' + escHtml(pctTxt) + "</span>" +
+        "</div>" +
+        '<div class="ef-tcard__foot ' + footCls + '">' + escHtml(footTxt) + "</div>" +
+      "</button>";
+    }).join("");
+
+    grid.innerHTML = cardsHtml;
+    wrap.hidden = false;
+
+    if (!summary) return;
+    var cur = findThemeObj(activeThemeId) || themes[0];
+    var parts = [];
+    var t1Cur = getThemeT1(cur.broad_cats, cur.id === "all");
+
+    if (cur.anomaly_count > 0 && cur.last_anomaly) {
+      var la = cur.last_anomaly;
+      var pTailTxt = (la.p_tail != null && isFinite(Number(la.p_tail)))
+        ? (la.p_tail < 0.0001 ? "≤0.01%" : (Number(la.p_tail) * 100).toFixed(2) + "%")
+        : "";
+      var basisTxt = cur.basis === "20d_slot" ? "20日同窗" : "当日分布";
+      var statusHead = cur.status === "active"
+        ? '<strong class="ef-tsum-alert">异动保持中</strong>（剩余 ' + (cur.hold_left_min || 0) + " 分）"
+        : ("今日 <strong>" + cur.anomaly_count + " 次</strong>放量异动");
+      var leadTxt = la.lead_name ? (" · 领放 " + escHtml(la.lead_name) + "(" + Number(la.lead_share || 0).toFixed(0) + "%)") : "";
+      var pctAtTxt = (la.pct_at != null && isFinite(Number(la.pct_at)))
+        ? (' · 时点涨跌 <span class="' + cls(la.pct_at) + '">' + (la.pct_at > 0 ? "+" : "") + Number(la.pct_at).toFixed(2) + "%</span>")
+        : "";
+      parts.push(
+        "<strong>" + escHtml(cur.name) + "</strong> · " + statusHead +
+        " · 最近 <strong>" + escHtml(la.time) + "</strong> 成交 " + Number(la.amount_yi).toFixed(2) + "亿" +
+        "（" + basisTxt + " " + Number(la.mult).toFixed(1) + "×，z=" + Number(la.z).toFixed(2) +
+        (pTailTxt ? "，上尾 " + pTailTxt : "") + "）" + leadTxt + pctAtTxt
+      );
+    } else if (cur.id !== "all") {
+      parts.push(
+        "<strong>" + escHtml(cur.name) + "</strong> · 今日暂未触发对数正态放量异动（已屏蔽开/尾盘 5 分钟）" +
+        (cur.cum_ratio != null ? " · 较20日同时点 " + Number(cur.cum_ratio).toFixed(2) + "×" : "")
+      );
+    } else {
+      var hitSubs = themes.filter(function (x) { return x.id !== "all" && x.anomaly_count > 0; });
+      if (hitSubs.length) {
+        var hitDesc = hitSubs.map(function (x) {
+          return escHtml(x.name) + "(" + (x.status === "active" ? "异动中" : x.anomaly_count + "次") + ")";
+        }).join("、");
+        parts.push("<strong>细分宽基提示</strong>：" + hitDesc + " 出现分钟级放量脉冲，点选对应卡片查看独立分时");
+      }
+    }
+
+    var resWins = (themeWatch && themeWatch.resonance_windows) || [];
+    if (resWins.length) {
+      var rw = resWins[resWins.length - 1];
+      var rwRange = rw.start === rw.end ? rw.start : (rw.start + "–" + rw.end);
+      parts.push('<span class="ef-tres-pill">多宽基同窗放量 ' + escHtml(rwRange) + "：" + escHtml((rw.names || []).join("、")) + "</span>");
+    }
+
+    if (t1Cur) {
+      parts.push(
+        '<span class="ef-tt1-pill">T+1(' + escHtml(t1Cur.shortDate) + ') 净流入 <b class="' + cls(t1Cur.latest) + '">' +
+        (t1Cur.latest > 0 ? "+" : "") + t1Cur.latest.toFixed(1) + "亿</b> · 近5日 " +
+        (t1Cur.sum5 > 0 ? "+" : "") + t1Cur.sum5.toFixed(1) + "亿</span>"
+      );
+    }
+
+    if (parts.length) {
+      summary.innerHTML =
+        '<div class="ef-theme-summary__main">' + parts.join(" ") + "</div>" +
+        '<div class="ef-theme-summary__note">分钟放量仅反映二级交易活跃度突变（已屏蔽 09:30–09:34、14:56–15:00），方向请结合涨跌表现与次日 T+1 份额净申赎核验。</div>';
+      summary.hidden = false;
+    } else {
+      summary.hidden = true;
+    }
   }
 
   function fullAxis() {
@@ -134,21 +335,43 @@
   }
 
   function renderTable(sorted) {
-    var maxA = 0;
-    sorted.forEach(function (r) { if (r.amount > maxA) maxA = r.amount; });
-    var total = 0;
-    sorted.forEach(function (r) { total += r.amount; });
-    var absMax = 0;
-    sorted.forEach(function (r) { if (Math.abs(r.pct) > absMax) absMax = Math.abs(r.pct); });
+    if (Array.isArray(sorted)) _lastEtfRows = sorted.slice();
+    var all = _lastEtfRows;
+    var activeCodes = null;
+    if (activeThemeId !== "all" && activeThemeMeta && Array.isArray(activeThemeMeta.codes) && activeThemeMeta.codes.length) {
+      activeCodes = {};
+      activeThemeMeta.codes.forEach(function (c) { activeCodes[String(c)] = 1; });
+    }
+    var scoped = activeCodes ? all.filter(function (r) { return !!activeCodes[String(r.code)]; }) : all;
+    var titleEl = document.getElementById("etfTableTitle");
+    var resetBtn = document.getElementById("etfTableResetTheme");
+    if (titleEl) {
+      titleEl.textContent = (activeThemeId !== "all" && activeThemeMeta)
+        ? ("单只ETF当日表现（" + activeThemeMeta.name + " · " + scoped.length + "只）")
+        : "单只ETF当日表现（按成交额降序，条形背景按成交额相对最大值比例）";
+    }
+    if (resetBtn) resetBtn.hidden = (activeThemeId === "all");
+
+    var maxA = 0, total = 0, absMax = 0;
+    scoped.forEach(function (r) {
+      var a = Number(r.amount) || 0;
+      var p = Number(r.pct) || 0;
+      if (a > maxA) maxA = a;
+      total += a;
+      if (Math.abs(p) > absMax) absMax = Math.abs(p);
+    });
     var tb = document.getElementById("etfTable");
+    if (!tb) return;
     var html = "";
-    sorted.forEach(function (r) {
-      var share = total > 0 ? (r.amount / total * 100) : 0;
-      var w = maxA > 0 ? (r.amount / maxA * 100) : 0;
-      html += "<tr><td>" + r.code + "</td><td>" + r.name + "</td>" +
-        "<td class='num amt-cell'><span class='amt-bg' style='width:" + w.toFixed(1) + "%'></span><span class='amt-val'>" + r.amount.toFixed(2) + "</span></td>" +
+    scoped.forEach(function (r) {
+      var a = Number(r.amount) || 0;
+      var p = Number(r.pct) || 0;
+      var share = total > 0 ? (a / total * 100) : 0;
+      var w = maxA > 0 ? (a / maxA * 100) : 0;
+      html += "<tr><td>" + escHtml(r.code) + "</td><td>" + escHtml(r.name) + "</td>" +
+        "<td class='num amt-cell'><span class='amt-bg' style='width:" + w.toFixed(1) + "%'></span><span class='amt-val'>" + a.toFixed(2) + "</span></td>" +
         "<td class='num'>" + share.toFixed(1) + "%</td>" +
-        "<td class='num pct-cell' style='" + pctBg(r.pct, absMax) + "'>" + (r.pct > 0 ? "+" : "") + r.pct.toFixed(2) + "%</td></tr>";
+        "<td class='num pct-cell' style='" + pctBg(p, absMax) + "'>" + (p > 0 ? "+" : "") + p.toFixed(2) + "%</td></tr>";
     });
     tb.innerHTML = html;
   }
@@ -158,9 +381,9 @@
     if (!t.length) return;
     minuteTimes = t; minuteBars = b; minuteCloses = c;
     minuteDate = String(initData.date || "");
-    buildCum(b);
+    buildCum(b, t);
     document.getElementById("tagDate").textContent = (initData.date || "") + " 分时";
-    renderTable(tb.slice().sort(function (x, y) { return y.amount - x.amount; }));
+    renderTable(tb.slice().sort(function (x, y) { return (Number(y.amount) || 0) - (Number(x.amount) || 0); }));
     drawMinuteChart();
     drawCumChart();
     document.getElementById("tagUpdate").textContent = "已载入收盘数据";
@@ -168,33 +391,72 @@
   }
 
   function drawMinuteChart() {
+    var mob = isMob();
+    var isSub = activeThemeId !== "all" && !!activeThemeMeta;
+    var thName = isSub ? activeThemeMeta.name : "";
     var al = alignToFull(minuteTimes, minuteBars, minuteCloses);
-    var shownBars = al.bars;
     var shownCloses = al.closes;
     var shownT = FULL_T;
+    var anomalyMarkData = [];
+    var shownBars = al.bars.map(function (v, idx) {
+      var t = shownT[idx];
+      var anom = t ? activeAnomalyMap[t] : null;
+      if (anom && v != null) {
+        anomalyMarkData.push({ coord: [t, v], value: anom.mult });
+        return { value: v, itemStyle: { color: "#d93630" } };
+      }
+      return v;
+    });
+
+    var barLegend = isSub ? (thName + "分钟成交额") : BAR_LABEL;
+    var lineLegend = isSub ? (thName + "涨跌幅") : IDX_LABEL;
     var lineColor = "#e8862e";
-    var mark = preClose ? {
+    var mark = isSub ? {
       symbol: "none",
       lineStyle: { type: "dashed", width: 1, color: "#8a93a3" },
-      label: { formatter: "昨收 " + preClose.toFixed(2), position: "insideEndTop" },
+      label: { formatter: "0%", position: "insideEndTop", fontSize: mob ? 10 : 11 },
+      data: [{ yAxis: 0 }]
+    } : (preClose ? {
+      symbol: "none",
+      lineStyle: { type: "dashed", width: 1, color: "#8a93a3" },
+      label: { formatter: "昨收 " + preClose.toFixed(mob ? 0 : 2), position: "insideEndTop", fontSize: mob ? 10 : 11 },
       data: [{ yAxis: preClose }]
+    } : undefined);
+
+    var titleText = isSub
+      ? (mob ? (thName + "分钟成交额与涨跌") : (thName + " · 分钟成交额与涨跌幅分时"))
+      : (mob ? "20只ETF分钟成交额与上证" : "20只ETF分钟成交额与上证综指分时");
+    if (anomalyMarkData.length) {
+      titleText += "（红柱=" + anomalyMarkData.length + "处放量异动）";
+    }
+
+    var barMarkPoint = anomalyMarkData.length ? {
+      symbol: "circle",
+      symbolSize: mob ? 6 : 7,
+      symbolOffset: [0, -6],
+      silent: true,
+      label: { show: false },
+      itemStyle: { color: "#cf1322", borderColor: "#ffffff", borderWidth: 1.5 },
+      data: anomalyMarkData
     } : undefined;
+
     ensureChart().setOption({
-      title: { text: "20只ETF分钟成交额与上证综指分时", left: 8, top: 6, padding: 0, textStyle: { fontSize: 14 } },
-      legend: { data: [BAR_LABEL, IDX_LABEL], left: 8, top: 26, type: "scroll", height: 24, itemWidth: 16, itemHeight: 10 },
-      grid: { top: 76, left: 16, right: 8, bottom: 54, containLabel: true },
-      tooltip: { trigger: "axis", formatter: minuteTooltip },
+      title: { text: titleText, left: 8, top: 6, padding: 0, textStyle: { fontSize: mob ? 12 : 14 } },
+      legend: { data: [barLegend, lineLegend], left: 8, top: 26, type: "scroll", height: 24, itemWidth: 16, itemHeight: 10 },
+      grid: { top: 76, left: mob ? 6 : 16, right: mob ? 6 : 8, bottom: mob ? 44 : 54, containLabel: true },
+      tooltip: { trigger: "axis", confine: true, formatter: minuteTooltip },
       xAxis: { type: "category", data: shownT, axisLabel: { hideOverlap: true }, boundaryGap: true },
       yAxis: [
-        { type: "value", name: "亿元", min: 0, max: barAxisMax(shownBars), splitNumber: 5, nameTextStyle: { align: "left" } },
-        { type: "value", name: "上证综指（点）", scale: true, nameTextStyle: { align: "right" } }
+        { type: "value", name: "亿元", min: 0, max: barAxisMax(shownBars, isSub), splitNumber: 5, nameTextStyle: { align: "left" } },
+        { type: "value", name: isSub ? (mob ? "涨跌(%)" : "涨跌幅（%）") : (mob ? "上证(点)" : "上证综指（点）"), scale: true, nameTextStyle: { align: "right" },
+          axisLabel: { formatter: isSub ? function (v) { return (v > 0 ? "+" : "") + Number(v).toFixed(1) + "%"; } : undefined } }
       ],
       /* moveOnMouseMove:false —— 让左键拖动留给区间框选，而不是 dataZoom 平移 */
       dataZoom: [ { type: "inside", xAxisIndex: 0, moveOnMouseMove: false, zoomOnMouseWheel: true },
-                  { type: "slider", xAxisIndex: 0, height: 16, bottom: 12 } ],
+                  { type: "slider", xAxisIndex: 0, height: mob ? 14 : 16, bottom: mob ? 8 : 12 } ],
       series: [
-        { name: BAR_LABEL, type: "bar", data: shownBars },
-        { name: IDX_LABEL, type: "line", yAxisIndex: 1, data: shownCloses, connectNulls: false,
+        { name: barLegend, type: "bar", data: shownBars, markPoint: barMarkPoint },
+        { name: lineLegend, type: "line", yAxisIndex: 1, data: shownCloses, connectNulls: isSub,
           showSymbol: false, lineStyle: { width: 1.6, color: lineColor }, itemStyle: { color: lineColor },
           markLine: mark }
       ]
@@ -233,13 +495,17 @@
     var nowStr = d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" +
                  ("0" + d.getDate()).slice(-2);
     var isRealToday = !!minuteDate && minuteDate === nowStr;
-    var todayLine = (isRealToday && minuteBars.length) ? alignCum(minuteTimes, cum) : [];
-    var prevLine = cumData.prev || [];
-    var avgLine = cumData.avg20 || [];
-    var nAvg = cumData.avgDays || 20;
+    var isSub = activeThemeId !== "all" && !!activeThemeMeta;
+    var thName = isSub ? activeThemeMeta.name : "";
+    var thCum = (isSub && cumData.themes && cumData.themes[activeThemeId]) ? cumData.themes[activeThemeId] : null;
+    var prevLine = isSub ? ((thCum && thCum.prev) || []) : (cumData.prev || []);
+    var avgLine = isSub ? ((thCum && thCum.avg20) || []) : (cumData.avg20 || []);
+    var showToday = (isRealToday || (isSub && !prevLine.length)) && minuteBars.length;
+    var todayLine = showToday ? alignCum(minuteTimes, cum) : [];
+    var nAvg = (thCum && thCum.avgDays) || cumData.avgDays || 20;
     var s = [];
     if (todayLine.length) {
-      s.push({ name: "今日", type: "line", data: todayLine, connectNulls: false,
+      s.push({ name: isRealToday ? "今日" : (minuteDate || "最近交易日"), type: "line", data: todayLine, connectNulls: false,
                showSymbol: false, lineStyle: { width: 2.4, color: "#d93630" },
                itemStyle: { color: "#d93630" } });
     }
@@ -254,13 +520,17 @@
                itemStyle: { color: "#4c7bf3" } });
     }
     if (!s.length) return;
+    var mob = isMob();
+    var cumTitle = isSub
+      ? (mob ? (thName + "分钟累计成交额(亿)") : (thName + " · 当日分钟累计成交额（亿元）"))
+      : (mob ? "20只ETF分钟累计成交额(亿)" : "20只ETF当日分钟累计成交额（亿元）");
     c.setOption({
-      title: { text: "20只ETF当日分钟累计成交额（亿元）", left: 8, top: 6, padding: 0,
-               textStyle: { fontSize: 14 } },
+      title: { text: cumTitle, left: 8, top: 6, padding: 0,
+               textStyle: { fontSize: mob ? 12.5 : 14 } },
       legend: { data: s.map(function (x) { return x.name; }), left: 8, top: 26,
                 type: "scroll", height: 24, itemWidth: 16, itemHeight: 10 },
-      grid: { top: 76, left: 16, right: 8, bottom: 54, containLabel: true },
-      tooltip: { trigger: "axis", formatter: function (ps) {
+      grid: { top: 76, left: mob ? 6 : 16, right: mob ? 6 : 8, bottom: mob ? 44 : 54, containLabel: true },
+      tooltip: { trigger: "axis", confine: true, formatter: function (ps) {
         var out = [ps[0].axisValue];
         ps.forEach(function (p) {
           out.push(p.seriesName + "：" + (p.value == null ? "--" : Number(p.value).toFixed(2) + " 亿"));
@@ -270,21 +540,34 @@
       xAxis: { type: "category", data: FULL_T, axisLabel: { hideOverlap: true }, boundaryGap: false },
       yAxis: { type: "value", name: "累计成交额（亿元）", min: 0, scale: false,
                nameTextStyle: { align: "left" } },
-      dataZoom: [ { type: "inside", xAxisIndex: 0 }, { type: "slider", xAxisIndex: 0, height: 16, bottom: 12 } ],
+      dataZoom: [ { type: "inside", xAxisIndex: 0 }, { type: "slider", xAxisIndex: 0, height: mob ? 14 : 16, bottom: mob ? 8 : 12 } ],
       series: s
     }, true);
   }
 
   function minuteTooltip(ps) {
     var t = ps[0].axisValue, out = [t];
-    var i = FULL_T.indexOf(t);
+    var isSub = activeThemeId !== "all" && !!activeThemeMeta;
     ps.forEach(function (p) {
-      if (p.seriesType === "bar") { out.push("ETF分钟成交额：" + (p.value == null ? "--" : Number(p.value).toFixed(2) + " 亿")); }
-      else { out.push("上证综指：" + (p.value == null ? "--" : Number(p.value).toFixed(2))); }
+      var val = (p.value && typeof p.value === "object") ? p.value.value : p.value;
+      if (p.seriesType === "bar") {
+        out.push((isSub ? activeThemeMeta.name + "成交额：" : "ETF分钟成交额：") + (val == null ? "--" : Number(val).toFixed(2) + " 亿"));
+      } else if (isSub) {
+        out.push(activeThemeMeta.name + "涨跌：" + (val == null ? "--" : (Number(val) > 0 ? "+" : "") + Number(val).toFixed(2) + "%"));
+      } else {
+        out.push("上证综指：" + (val == null ? "--" : Number(val).toFixed(2)));
+      }
     });
-    if (i != null && cum[i] != null) out.push("累计（截至该分钟）：" + cum[i].toFixed(2) + " 亿");
-    if (preClose && ps[1] && ps[1].value != null) {
+    if (cumByTime[t] != null) out.push("累计（截至该分钟）：" + cumByTime[t].toFixed(2) + " 亿");
+    if (!isSub && preClose && ps[1] && ps[1].value != null) {
       out.push("较昨收：" + ((Number(ps[1].value) / preClose - 1) * 100).toFixed(2) + "%");
+    }
+    var anom = activeAnomalyMap[t];
+    if (anom) {
+      out.push('<span style="color:#cf1322;font-weight:700">放量异动：' + Number(anom.mult).toFixed(1) + '× 同窗中位（z=' + Number(anom.z).toFixed(2) + '）</span>');
+      if (anom.lead_name) {
+        out.push("领放成分：" + escHtml(anom.lead_name) + "（" + Number(anom.lead_share || 0).toFixed(0) + "%）");
+      }
     }
     return out.join("<br/>");
   }
@@ -309,7 +592,7 @@
     return (p[0] === "1" ? "sh" : "sz") + p[1];
   }
 
-  function trends(secid) {
+  function trends(secid, code) {
     var u = "/api/kline?symbol=" + sym(secid) + "&scale=1&datalen=260";
     return fetch(u).then(function (r) { return r.json(); }).then(function (arr) {
       var rows = [], lastDay = null;
@@ -319,7 +602,7 @@
         if (!isFinite(parseFloat(k.close))) return;
         rows.push({ t: k.day.slice(11, 16), dt: k.day, close: parseFloat(k.close), amount: parseFloat(k.amount) });
       });
-      return { pre: null, rows: rows };
+      return { code: code || String(secid).split(".").pop(), pre: null, rows: rows };
     });
   }
 
@@ -337,6 +620,95 @@
     });
   }
 
+  function applyActiveTheme() {
+    var cur = findThemeObj(activeThemeId);
+    if (!cur && activeThemeId !== "all") {
+      activeThemeId = "all";
+      cur = findThemeObj("all");
+    }
+    activeThemeMeta = cur;
+    activeAnomalyMap = {};
+    if (cur && Array.isArray(cur.anomalies)) {
+      cur.anomalies.forEach(function (a) { if (a && a.time) activeAnomalyMap[a.time] = a; });
+    }
+
+    renderThemeStrip();
+    if (!lastIndexTr || !lastIndexTr.rows || !lastIndexTr.rows.length) {
+      renderTable();
+      return;
+    }
+
+    var idxRows = lastIndexTr.rows;
+    var isSub = activeThemeId !== "all" && !!cur && Array.isArray(cur.codes) && cur.codes.length > 0;
+    var codeSet = null;
+    if (isSub) {
+      codeSet = {};
+      cur.codes.forEach(function (c) { codeSet[String(c)] = 1; });
+    }
+
+    var sums = {};
+    var byCodeTime = {};
+    lastEtfTrs.forEach(function (tr) {
+      if (codeSet && !codeSet[String(tr.code)]) return;
+      var cmap = {};
+      tr.rows.forEach(function (r) {
+        sums[r.t] = (sums[r.t] || 0) + r.amount;
+        cmap[r.t] = r.close;
+      });
+      byCodeTime[String(tr.code)] = cmap;
+    });
+
+    var times = [], bars = [], closes = [];
+    var lastClose = {};
+    var targetCodes = isSub ? cur.codes : [];
+    idxRows.forEach(function (r) {
+      times.push(r.t);
+      bars.push(+((sums[r.t] || 0) / 1e8).toFixed(2));
+      if (!isSub) {
+        closes.push(r.close);
+      } else {
+        var wNum = 0, wDen = 0, eqNum = 0, eqCnt = 0;
+        targetCodes.forEach(function (c) {
+          var cs = String(c);
+          var cl = byCodeTime[cs] && byCodeTime[cs][r.t];
+          if (cl != null && isFinite(cl) && cl > 0) lastClose[cs] = cl;
+          var curCl = lastClose[cs];
+          var preC = etfPreCloseMap[cs];
+          if (curCl && preC) {
+            var p = (curCl / preC - 1) * 100;
+            eqNum += p; eqCnt += 1;
+            var w = etfTotalAmtMap[cs] || 0;
+            if (w > 0) { wNum += w * p; wDen += w; }
+          }
+        });
+        var pctVal = wDen > 0 ? (wNum / wDen) : (eqCnt > 0 ? (eqNum / eqCnt) : null);
+        closes.push(pctVal != null ? +pctVal.toFixed(2) : null);
+      }
+    });
+
+    minuteTimes = times;
+    minuteBars = bars;
+    minuteCloses = closes;
+    minuteDate = String((idxRows[0] && idxRows[0].dt || "").slice(0, 10));
+    buildCum(bars, times);
+
+    renderTable();
+    drawMinuteChart();
+    drawCumChart();
+  }
+
+  function selectTheme(tid, opts) {
+    activeThemeId = tid || "all";
+    applyActiveTheme();
+    if (opts && opts.scroll) {
+      var target = document.getElementById("efThemeWatch") || document.getElementById("part1");
+      if (target && typeof target.scrollIntoView === "function") {
+        try { target.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { target.scrollIntoView(); }
+      }
+    }
+  }
+  window.__efSelectTheme = selectTheme;
+
   function renderLive(indexTr, etfTrs, snap) {
     var idxRows = indexTr.rows;
     if (!idxRows.length) {
@@ -344,30 +716,26 @@
       document.getElementById("tagUpdate").className = "tag err";
       return;
     }
+    lastIndexTr = indexTr;
+    lastEtfTrs = etfTrs;
+    lastSnap = snap;
+    themeWatch = (window.__efLatestBundle && window.__efLatestBundle.theme_watch) || themeWatch;
+
     document.getElementById("tagDate").textContent = (idxRows[0].dt || "").slice(0, 10) + " 分时";
-    var sums = {};
-    etfTrs.forEach(function (tr) {
-      tr.rows.forEach(function (r) { sums[r.t] = (sums[r.t] || 0) + r.amount; });
-    });
-    var times = [], bars = [], closes = [];
-    idxRows.forEach(function (r) {
-      times.push(r.t);
-      bars.push(+((sums[r.t] || 0) / 1e8).toFixed(2));
-      closes.push(r.close);
-    });
-    minuteTimes = times; minuteBars = bars; minuteCloses = closes;
-    minuteDate = String((idxRows[0] && idxRows[0].dt || "").slice(0, 10));
-    buildCum(bars);
     if (snap && snap.idx && Number(snap.idx.f18)) preClose = Number(snap.idx.f18);
 
+    etfPreCloseMap = {};
+    etfTotalAmtMap = {};
     if (snap && snap.list) {
       var rows = snap.list.map(function (x) {
-        return { code: x.f12, name: etfName(x.f12, x.f14), price: Number(x.f2), pct: Number(x.f3), amount: Number(x.f6) / 1e8 };
+        var amt = Number(x.f6) / 1e8;
+        if (x.f12 && Number(x.f18) > 0) etfPreCloseMap[String(x.f12)] = Number(x.f18);
+        if (x.f12 && amt > 0) etfTotalAmtMap[String(x.f12)] = amt;
+        return { code: x.f12, name: etfName(x.f12, x.f14), price: Number(x.f2), pct: Number(x.f3), amount: amt };
       }).sort(function (a, b) { return b.amount - a.amount; });
-      renderTable(rows);
+      _lastEtfRows = rows.slice();
     }
-    drawMinuteChart();
-    drawCumChart();
+    applyActiveTheme();
     document.getElementById("tagUpdate").textContent = "更新于 " + new Date().toTimeString().slice(0, 8);
     document.getElementById("tagUpdate").className = "tag ok";
   }
@@ -385,7 +753,7 @@
     document.getElementById("tagUpdate").textContent = "加载中…";
     document.getElementById("tagUpdate").className = "tag";
     try {
-      var jobs = [trends(INDEX_SECID)].concat(ETFS.map(function (e) { return trends(e.m + "." + e.code); }));
+      var jobs = [trends(INDEX_SECID, "000001")].concat(ETFS.map(function (e) { return trends(e.m + "." + e.code, e.code); }));
       jobs.push(snapshot());
       /* 21 只标的 + 1 个快照并发拉取，任何一个超时都会让 Promise.all 整体失败，
          页面就一直停在"刷新失败，保留上次数据"。改成逐个容错：
@@ -441,6 +809,21 @@
     tag.textContent = "下次刷新 " + state.remain + "s";
   }
 
+  on(document.getElementById("efThemeGrid"), "click", function (ev) {
+    var card = ev.target && ev.target.closest ? ev.target.closest(".ef-tcard") : null;
+    if (!card) return;
+    selectTheme(card.getAttribute("data-theme-id") || "all");
+  });
+  on(document.getElementById("etfTableResetTheme"), "click", function () {
+    selectTheme("all");
+  });
+  on(window, "ef:bundle", function (ev) {
+    if (ev && ev.detail && ev.detail.theme_watch) {
+      themeWatch = ev.detail.theme_watch;
+      if (lastIndexTr) applyActiveTheme();
+      else renderThemeStrip();
+    }
+  });
   on(document.getElementById("btnRefresh"), "click", function () {
     state.remain = isTradingTime() ? REFRESH_TRADING : REFRESH_IDLE;
     loadAll();

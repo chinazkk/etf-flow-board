@@ -38,6 +38,7 @@ from etf_flow.board_data import (
 )
 from etf_flow.cache import BundleCache
 from etf_flow.cum import load_cum, refresh_cum
+from etf_flow.themes import compute_theme_watch
 
 # 东财 IPv6 边缘节点对脚本请求会 TLS 后空响应，进程级强制 IPv4。
 _urllib3_conn.allowed_gai_family = lambda: socket.AF_INET
@@ -209,6 +210,15 @@ def bundle():
         data, meta = _bundle_cache.get()
         out = dict(data or {})
         out.update({k: v for k, v in (meta or {}).items() if v is not None})
+        try:
+            seed = _load_seed() or {}
+            funds = seed.get("funds") or []
+            cum = load_cum() or seed.get("cum") or {}
+            tw = compute_theme_watch(out, cum, funds)
+            if tw:
+                out["theme_watch"] = tw
+        except Exception:
+            logger.debug("etf_flow theme_watch skipped", exc_info=True)
         return _success(out)
     except Exception as e:
         logger.exception("bundle failed")
@@ -365,6 +375,7 @@ def diag():
         "prevDate": cum.get("prevDate"),
         "builtAt": cum.get("builtAt"),
         "source": cum.get("source"),
+        "themes": len(cum.get("themes") or {}),
     }
     return _success(cache)
 

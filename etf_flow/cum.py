@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 CUM_PATH = os.getenv("ETF_CUM_CACHE") or os.path.join(
     tempfile.gettempdir(), "etf_flow_cum.json"
 )
-BUILD_VERSION = 2
+BUILD_VERSION = 3
 
 SEED_PATH = os.path.join(os.path.dirname(__file__), "data", "etf_flow_seed.json")
 
@@ -205,8 +205,115 @@ def _curve_for_day(slot_amounts: Dict[int, float]) -> List[float]:
     return [round(v / 1e8, 2) for v in curve]
 
 
+def _build_theme_cums(
+    bars_by_secid: Dict[str, List[Tuple[str, str, float]]],
+    day_slots_all: Dict[str, Dict[int, float]],
+    prev_date: str,
+    window: List[str],
+    expected_times: set,
+    cutoff: str,
+    funds=None,
+) -> Dict[str, dict]:
+    """基于同一批 5 分钟 K 线生成 7 大宽基主题的昨日/20日累计曲线与 48 槽位对数正态基线。
+
+    零额外网络请求；单只/少只主题要求 100% 成分到位，4 只以上主题要求 >= 80%，避免残缺基线。
+    """
+    from etf_flow.themes import (
+        SLOT5_INDEX,
+        THEME_DEFS,
+        compute_log_stats_from_5m,
+        theme_of_fund,
+    )
+
+    slot_to_5m = {
+        _SLOT_MAP[t]: SLOT5_INDEX[t]
+        for t in expected_times
+        if t in _SLOT_MAP and t in SLOT5_INDEX
+    }
+
+    themes_out: Dict[str, dict] = {}
+    all_stats = compute_log_stats_from_5m(day_slots_all, window, slot_to_5m)
+    if all_stats:
+        themes_out["all"] = {"logStats": all_stats}
+
+    expected_by_theme: Dict[str, set] = {td["id"]: set(td["codes"]) for td in THEME_DEFS}
+    if funds:
+        for f in funds:
+            if not isinstance(f, dict):
+                continue
+            code = str(f.get("code") or "").strip()
+            tid = theme_of_fund(code, str(f.get("name") or ""))
+            if tid and code:
+                expected_by_theme.setdefault(tid, set()).add(code)
+
+    secids_by_theme: Dict[str, List[str]] = {td["id"]: [] for td in THEME_DEFS}
+    for secid in bars_by_secid:
+        tid = theme_of_fund(secid)
+        if tid in secids_by_theme:
+            secids_by_theme[tid].append(secid)
+
+    n_slots_5m = len(expected_times)
+    for td in THEME_DEFS:
+        tid = td["id"]
+        got_secids = secids_by_theme.get(tid) or []
+        exp_codes = expected_by_theme.get(tid) or set()
+        if not got_secids:
+            continue
+        # 若调用方传入的是全量篮子（多主题），按成分完整度校验；单主题测试数据放行
+        if len(bars_by_secid) >= 4 and exp_codes:
+            need = len(exp_codes) if len(exp_codes) <= 3 else math.ceil(len(exp_codes) * 0.8)
+            if len(got_secids) < need:
+                continue
+
+        th_day_slots: Dict[str, Dict[int, float]] = {}
+        th_day_counts: Dict[str, int] = {}
+        for secid in got_secids:
+            seen = set()
+            for date, hhmm, amount in bars_by_secid[secid]:
+                if date >= cutoff or hhmm not in expected_times or not math.isfinite(amount) or amount < 0:
+                    continue
+                idx = _slot_index(hhmm)
+                if idx < 0 or (date, idx) in seen:
+                    continue
+                ds = th_day_slots.setdefault(date, {})
+                ds[idx] = ds.get(idx, 0.0) + amount
+                seen.add((date, idx))
+            for date, _idx in seen:
+                th_day_counts[date] = th_day_counts.get(date, 0) + 1
+
+        th_thresh = n_slots_5m * len(got_secids)
+        th_full_days = [d for d in sorted(th_day_slots) if th_day_counts.get(d, 0) >= th_thresh]
+        if not th_full_days:
+            continue
+
+        th_prev_date = prev_date if prev_date in th_full_days else th_full_days[-1]
+        th_prev = _curve_for_day(th_day_slots[th_prev_date])
+
+        th_win = [d for d in window if d in th_day_slots and th_day_counts.get(d, 0) >= th_thresh]
+        if not th_win:
+            th_win = th_full_days[-21:-1] if len(th_full_days) > 1 else [th_prev_date]
+        th_curves = [_curve_for_day(th_day_slots[d]) for d in th_win]
+        th_avg20 = [
+            round(sum(c[i] for c in th_curves) / len(th_curves), 2)
+            for i in range(len(SLOTS))
+        ]
+        th_stats = compute_log_stats_from_5m(th_day_slots, th_win, slot_to_5m)
+        entry: Dict[str, object] = {
+            "prev": th_prev,
+            "avg20": th_avg20,
+            "avgDays": len(th_curves),
+            "count": len(got_secids),
+        }
+        if th_stats:
+            entry["logStats"] = th_stats
+        themes_out[tid] = entry
+
+    return themes_out
+
+
 def _build_cum_from_bars(bars_by_secid: Dict[str, List[Tuple[str, str, float]]],
-                         ok: Optional[int] = None, as_of: Optional[str] = None) -> Optional[dict]:
+                         ok: Optional[int] = None, as_of: Optional[str] = None,
+                         funds=None) -> Optional[dict]:
     """从各标的的 (date, HH:MM, amount) 构造 cumData。
 
     1. 跨标的按 (date, 槽位) 合计成交额（元），同时统计每日 bar 数；
@@ -263,7 +370,17 @@ def _build_cum_from_bars(bars_by_secid: Dict[str, List[Tuple[str, str, float]]],
         avg20 = prev[:]
         avg_from = avg_to = prev_date
 
-    return {
+    themes = _build_theme_cums(
+        bars_by_secid,
+        day_slots,
+        prev_date,
+        window,
+        expected_times,
+        cutoff,
+        funds=funds,
+    )
+
+    out = {
         "slots": list(SLOTS),
         "prevDate": prev_date,
         "prev": prev,
@@ -275,6 +392,9 @@ def _build_cum_from_bars(bars_by_secid: Dict[str, List[Tuple[str, str, float]]],
         "source": "eastmoney-klt5",
         "buildVersion": BUILD_VERSION,
     }
+    if themes:
+        out["themes"] = themes
+    return out
 
 
 def build_cum(funds=None, timeout=25.0, workers=8) -> Optional[dict]:
@@ -301,7 +421,7 @@ def build_cum(funds=None, timeout=25.0, workers=8) -> Optional[dict]:
         logger.warning("etf_flow cum: fetch ok=%d/%d < %d, skip build", ok, len(secids), _MIN_OK)
         return None
 
-    return _build_cum_from_bars(bars_by_secid, ok=ok)
+    return _build_cum_from_bars(bars_by_secid, ok=ok, funds=funds)
 
 
 def load_cum(path=CUM_PATH) -> Optional[dict]:

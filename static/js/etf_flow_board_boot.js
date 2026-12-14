@@ -71,7 +71,11 @@
       bundle = data || {};
       bundleAt = Date.now();
       bundlePending = null;
+      window.__efLatestBundle = bundle;
       noteStale(bundle);
+      try {
+        window.dispatchEvent(new CustomEvent("ef:bundle", { detail: bundle }));
+      } catch (e) {}
       return bundle;
     }, function (err) {
       bundlePending = null;
